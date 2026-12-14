@@ -40,10 +40,28 @@ runs:
     - uses: actions/setup-java@v4
       with: { distribution: zulu, java-version: '${{ inputs.java-version }}' }
 
+    - name: Resolve web build target
+      id: webtarget
+      shell: bash
+      env: { PKG: '${{ inputs.web_package_name }}' }
+      run: |
+        # SoT: consumer's deployment/_shared/scripts/web-target.sh resolves app-profile
+        # web.target (default: compatibility = Kotlin/Wasm + Kotlin/JS fallback) → task + dist.
+        # Kotlin/JS fallback for consumers without the resolver.
+        RESOLVER="deployment/_shared/scripts/web-target.sh"
+        if [ -f "$RESOLVER" ]; then
+          IFS=$'\t' read -r TGT TASK DIST < <(bash "$RESOLVER" resolve)
+          echo "web.target=$TGT (resolved via $RESOLVER) → task=$TASK dist=$DIST"
+        else
+          TGT=js; TASK=":$PKG:jsBrowserDistribution"; DIST="$PKG/build/dist/js/productionExecutable"
+          echo "no $RESOLVER in consumer — Kotlin/JS fallback → task=$TASK dist=$DIST"
+        fi
+        { echo "target=$TGT"; echo "task=$TASK"; echo "dist=$DIST"; } >> "$GITHUB_OUTPUT"
+
     - name: Build distribution
       shell: bash
-      env: { PKG: '${{ inputs.web_package_name }}', FLAVOR: '${{ inputs.flavor }}' }
-      run: ./gradlew ":$PKG:jsBrowserDistribution" ${FLAVOR:+"-PkmpFlavor=$FLAVOR"}
+      env: { TASK: '${{ steps.webtarget.outputs.task }}', FLAVOR: '${{ inputs.flavor }}' }
+      run: ./gradlew "$TASK" ${FLAVOR:+"-PkmpFlavor=$FLAVOR"}
 
     - name: Resolve project + branch
       id: target
@@ -64,6 +82,6 @@ runs:
         apiToken:  ${{ inputs.cloudflare_api_token }}
         accountId: ${{ inputs.cloudflare_account_id }}
         command: >-
-          pages deploy ${{ inputs.web_package_name }}/build/dist/js/productionExecutable
+          pages deploy ${{ steps.webtarget.outputs.dist }}
           --project-name=${{ steps.target.outputs.project }}
           --branch=${{ steps.target.outputs.branch }}
